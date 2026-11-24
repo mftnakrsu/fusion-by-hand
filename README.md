@@ -128,8 +128,8 @@ The files (compact JSON; `tracking.json` and `kf-cases.json` at full float preci
 ### Lesson 2
 
 The radar sits at the origin and reports [range, bearing] of a target at (px, py): range = sqrt(px² + py²) in metres,
-bearing = atan2(py, px) in radians, in [-pi, pi). The fly-by and the crossing are finished runs, so the browser only
-draws them; the single updates of sections 2, 3, 5 and 9 are small enough to compute in the browser, and
+bearing = atan2(py, px) in radians, in [-pi, pi). The fly-by and the crossing are finished runs, which the essay's
+figures only draw; their `noise` lets the site's Filter lab rerun them with other radar sigmas. The single updates of sections 2, 3, 5 and 9 are small enough to compute in the browser, and
 `ekf-cases.json` holds the same calculations from Python to compare with. The tracker, with the state
 [px, py, vx, vy] and one scan per second:
 
@@ -137,7 +137,9 @@ draws them; the single updates of sections 2, 3, 5 and 9 are small enough to com
   Q = q * [[1/3, 0, 1/2, 0], [0, 1/3, 0, 1/2], [1/2, 0, 1, 0], [0, 1/2, 0, 1]]: lesson 1's model once per axis.
   R = diag(sigma_r², sigma_theta²).
 - Scans are 1-based, but the JSON arrays are 0-based: the array index is scan - 1. The reports `z` are given, already
-  noisy; their bearing lies in [-pi, pi).
+  noisy; their bearing lies in [-pi, pi). `noise` holds the unit normal draws behind them, one [range, bearing] pair
+  per scan: the report of scan k is z = [|p| + sigma_r noise[k - 1][0], wrap(atan2(py, px) + sigma_theta noise[k - 1][1])]
+  with p = `p`[k - 1], so other sigmas rescale the same draws.
 - Start from the scan-0 prior `x0`, `P0`. Every scan, scan 1 included, first predicts: x = F x, P = F P Fᵀ + Q.
 - Then it updates with that scan's report, linearised at the prediction: z_hat = [r, atan2(py, px)] with
   r = sqrt(px² + py²), H = [[px / r, py / r, 0, 0], [-py / r², px / r², 0, 0]], y = z - z_hat with the bearing part
@@ -153,19 +155,19 @@ The files (compact JSON, floats to 10 significant digits):
 
 - `flyby.json`: `n` (60 scans), `dt` (1 s), `seed`, `q` (0.1), `sigma_r` (5 m), `sigma_theta` (0.02 rad), `bound`
   (5.99, the chi-square 95 % bound with two degrees of freedom), the truth `p` (`[[px, py], ...]`) and `v` (its
-  constant velocity), the prior `x0`, `P0`, and per scan `raw` (the report on its own, as a point:
+  constant velocity), the prior `x0`, `P0`, the draws `noise`, and per scan `raw` (the report on its own, as a point:
   r [cos(bearing), sin(bearing)]), `z` (the report), `z_hat` (the report the prediction expected), `xm`, `Pm` (the
   prediction), `x`, `P` (after the update), `y` (the innovation, bearing wrapped), `S`, `K` (4 × 2), `nis`, `error`
   (the distance from x to the truth), `claimed` (sqrt(P[0][0] + P[1][1]), the sigma the filter claims for that
   distance), `sigma_along` and `sigma_across` (the filter's sigma along the line of sight to its estimate and across
   it); `summary` (`q`, `sigma_r`, `sigma_theta`, `rms_raw`, `rms_filter`, `error_45`, `claimed_45`, `v_last`,
   `nis_mean`, `nis_above`; the rms values are over scans 10 to 60, after the start has settled).
-- `wrap.json`: `n` (30 scans), `p`, `v`, `x0`, `P0`, `z` (the reports, the same for both runs), `jump_scan` (the first
+- `wrap.json`: `n` (30 scans), `p`, `v`, `x0`, `P0`, `noise`, `z` (the reports, the same for both runs), `jump_scan` (the first
   scan whose plain bearing difference is more than pi away from zero, `null` if there is none), `jump_scans` (all such
   scans), `raw` and `wrapped` (the bearing innovation of `jump_scan` without and with the wrap, `null` without a jump),
   the two runs `with_wrap` and `without_wrap`, each with per scan `z_hat`, `xm`, `x`, `P`, `y`, `nis` and `error`;
   `summary` (`jump_scan`, `z_theta`, `z_hat_theta`, `raw`, `wrapped`, `max_error_wrapped`, `max_error_plain`).
-- `ekf-cases.json`: four lists of cases, each case its inputs and then its outputs.
+- `ekf-cases.json`: five lists of cases, each case its inputs and then its outputs.
   - `tangent` (section 2, 15 cases): the belief N(`x_hat`, `sigma`²) about px on a line that passes the radar at
     `offset`, pushed through range = sqrt(px² + offset²). `h` and `H` are the range and its slope at `x_hat`,
     `lin_std` = |H| sigma is the spread the tangent predicts (its mean is `h`), `true_mean` and `true_std` are what
@@ -186,6 +188,9 @@ The files (compact JSON, floats to 10 significant digits):
     bearing = z[1] + sigma_theta b_j, as p = r [cos(bearing), sin(bearing)], weighs
     exp(-|p - x|² / (2 prior_sigma²) - a_i² / 2 - b_j² / 2) r (0 where r ≤ 0); `mean` and `cov` are the weighted
     mean and covariance of p, `range_of_mean` = |mean|.
+  - `runs` (9 cases): the fly-by of `flyby.json` (its `x0`, `P0`, `q` and the same draws) rerun with `sigma_r` in
+    0.5, 5 and 20 m and `sigma_theta` in 0.002, 0.02 and 0.1 rad: `x` and `nis` per scan and `P_end`, the P after the
+    last scan.
 
 ## Every simulated number and every simulation figure comes from these scripts
 
