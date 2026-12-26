@@ -1,19 +1,21 @@
 """`fbh export <dir> --lesson 2`: the numbers the browser figures of lesson 2 draw, as compact JSON.
 
-Python is the single source here too. The fly-by and the crossing are exported as finished runs, so the
-browser only draws them. The single updates (sections 2, 3, 5 and 9) are small enough to compute in the
-browser, and ekf-cases.json holds the same calculations from Python, so a test on the site can compare the
-two. Lengths are metres, angles radians, scans are 1-based and the JSON arrays 0-based (index = scan - 1).
+Python is the single source here too. The fly-by and the crossing are exported as finished runs, which the
+essay's figures draw, and with the unit-normal noise draws behind their reports, so the site's Filter lab
+can rerun the tracker with other radar sigmas (the same draws, rescaled). The single updates (sections 2,
+3, 5 and 9) are small enough to compute in the browser, and ekf-cases.json holds the same calculations
+from Python, plus the fly-by rerun on a grid of sigmas, so a test on the site can compare the two. Lengths are metres, angles radians, scans are 1-based and the JSON arrays 0-based (index = scan - 1).
 The state is [px, py, vx, vy]; a report is [range, bearing] with the bearing in [-pi, pi).
 
 - flyby.json: `n`, `dt`, `seed`, `q`, `sigma_r`, `sigma_theta`, the truth `p` and `v`, the prior `x0`, `P0`,
-  and per scan `z` (the report), `raw` (the report as a point), `z_hat` (the report the prediction expected),
+  the unit-normal draws `noise` ([range, bearing] per scan), and per scan `z` (the report), `raw` (the report as a point), `z_hat` (the report the prediction expected),
   `xm`, `Pm` (the prediction), `x`, `P` (after the update), `y`, `S`, `K`, `nis`, `error`, `claimed`,
   `sigma_along`, `sigma_across`; `bound` (5.99) and `summary`.
-- wrap.json: `n`, `p`, `v`, `x0`, `P0`, `z`, `jump_scan`, `jump_scans`, `raw`, `wrapped`, and the two runs
+- wrap.json: `n`, `p`, `v`, `x0`, `P0`, `noise`, `z`, `jump_scan`, `jump_scans`, `raw`, `wrapped`, and the two runs
   `with_wrap` and `without_wrap`, each with per scan `z_hat`, `xm`, `x`, `P`, `y`, `nis`, `error`; `summary`.
 - ekf-cases.json: `tangent` (section 2), `range` (section 3), `update` (sections 5 and 9, the EKF's answer)
-  and `exact` (the same updates by Bayes' rule on a polar grid), each a list of inputs with their outputs.
+  and `exact` (the same updates by Bayes' rule on a polar grid), each a list of inputs with their outputs, and
+  `runs` (the fly-by rerun for each sigma_r and sigma_theta of RUN_GRID: x and nis per scan, P after the last).
 """
 import json
 from pathlib import Path
@@ -32,7 +34,7 @@ def flyby_json() -> dict:
     return _digits(_plain({
         "n": len(scn["p"]), "dt": 1, "seed": d["seed"], "q": d["q"], "sigma_r": d["sigma_r"],
         "sigma_theta": d["sigma_theta"], "bound": d["bound"],
-        **{key: scn[key] for key in ("p", "v", "x0", "P0")}, "raw": d["raw"],
+        **{key: scn[key] for key in ("p", "v", "x0", "P0", "noise")}, "raw": d["raw"],
         **{key: run[key] for key in ("z", "z_hat", "xm", "Pm", "x", "P", "y", "S", "K", "nis")},
         **{key: d[key] for key in ("error", "claimed", "sigma_along", "sigma_across")}, "summary": summary}))
 
@@ -43,7 +45,7 @@ def wrap_json() -> dict:
     summary = sims2.SIMS["ekf-08-wrap"](Options()).summary
     pick = lambda run, error: {**{key: run[key] for key in ("z_hat", "xm", "x", "P", "y", "nis")}, "error": error}
     return _digits(_plain({
-        "n": len(scn["p"]), **{key: scn[key] for key in ("p", "v", "x0", "P0")}, "z": d["wrapped_run"]["z"],
+        "n": len(scn["p"]), **{key: scn[key] for key in ("p", "v", "x0", "P0", "noise")}, "z": d["wrapped_run"]["z"],
         **{key: d[key] for key in ("jump_scan", "jump_scans", "raw", "wrapped")},
         "with_wrap": pick(d["wrapped_run"], d["error_wrapped"]),
         "without_wrap": pick(d["plain_run"], d["error_plain"]), "summary": summary}))
@@ -78,6 +80,22 @@ UPDATE_GRID = {
 }
 
 
+# The fly-by rerun with other radar sigmas: the ends and the middle of the Filter lab's sliders.
+RUN_GRID = {"sigma_r": (0.5, 5.0, 20.0), "sigma_theta": (0.002, 0.02, 0.1)}
+
+
+def runs() -> list[dict]:
+    """The fly-by (its seed and q) rerun for each sigma pair of RUN_GRID, on the same unit-normal draws."""
+    scn = sims2.scenarios.flyby(seed=sims2.FLYBY_SEED)
+    out = []
+    for sigma_r in RUN_GRID["sigma_r"]:
+        for sigma_theta in RUN_GRID["sigma_theta"]:
+            run = sims2.run_radar(scn, sims2.Q, sigma_r, sigma_theta)
+            out.append({"sigma_r": sigma_r, "sigma_theta": sigma_theta, "x": run["x"], "nis": run["nis"],
+                        "P_end": run["P"][-1]})
+    return out
+
+
 def cases_json() -> dict:
     tangent = [{key: d[key] for key in ("x_hat", "sigma", "offset", "h", "H", "lin_std", "true_mean", "true_std")}
                for d in (sims2.tangent(x_hat, sigma) for x_hat in (300.0, 100.0, 30.0, 0.0, -300.0)
@@ -98,7 +116,7 @@ def cases_json() -> dict:
                     d = sims2.radar_update(x, prior_sigma, dr, dtheta, sigma_r, sigma_theta)
                     update.append({**given, **{key: d[key] for key in keys}})
                     exact.append({**given, **exact_radar_update(x, prior_sigma, dr, dtheta, sigma_r, sigma_theta)})
-    return _digits(_plain({"tangent": tangent, "range": ranges, "update": update, "exact": exact}))
+    return _digits(_plain({"tangent": tangent, "range": ranges, "update": update, "exact": exact, "runs": runs()}))
 
 
 FILES = {

@@ -11,10 +11,11 @@ from fbh.cli import main
 
 
 ROOT = Path(__file__).resolve().parent.parent
-FLYBY_KEYS = ["n", "dt", "seed", "q", "sigma_r", "sigma_theta", "bound", "p", "v", "x0", "P0", "raw", "z", "z_hat",
-              "xm", "Pm", "x", "P", "y", "S", "K", "nis", "error", "claimed", "sigma_along", "sigma_across", "summary"]
-WRAP_KEYS = ["n", "p", "v", "x0", "P0", "z", "jump_scan", "jump_scans", "raw", "wrapped", "with_wrap", "without_wrap",
-             "summary"]
+FLYBY_KEYS = ["n", "dt", "seed", "q", "sigma_r", "sigma_theta", "bound", "p", "v", "x0", "P0", "noise", "raw", "z",
+              "z_hat", "xm", "Pm", "x", "P", "y", "S", "K", "nis", "error", "claimed", "sigma_along", "sigma_across",
+              "summary"]
+WRAP_KEYS = ["n", "p", "v", "x0", "P0", "noise", "z", "jump_scan", "jump_scans", "raw", "wrapped", "with_wrap",
+             "without_wrap", "summary"]
 RUN_KEYS = ["z_hat", "xm", "x", "P", "y", "nis", "error"]
 CASE_KEYS = {
     "tangent": ["x_hat", "sigma", "offset", "h", "H", "lin_std", "true_mean", "true_std"],
@@ -23,6 +24,7 @@ CASE_KEYS = {
     "update": ["x", "prior_sigma", "dr", "dtheta", "sigma_r", "sigma_theta", "H", "z_hat", "z", "y", "S", "K", "x_plus",
                "P_plus", "nis", "var_along", "var_across", "range_plus"],
     "exact": ["x", "prior_sigma", "dr", "dtheta", "sigma_r", "sigma_theta", "n", "span", "mean", "cov", "range_of_mean"],
+    "runs": ["sigma_r", "sigma_theta", "x", "nis", "P_end"],
 }
 INPUTS = ["x", "prior_sigma", "dr", "dtheta", "sigma_r", "sigma_theta"]
 
@@ -57,13 +59,13 @@ def test_flyby_json_keys_shapes_and_the_run_it_came_from(out):
     f = load(out, "flyby.json")
     assert list(f) == FLYBY_KEYS
     assert (f["n"], f["dt"], f["seed"], f["q"], f["sigma_r"], f["sigma_theta"], f["bound"]) == (60, 1, 4, 0.1, 5, 0.02, 5.99)
-    shapes = {"p": (60, 2), "v": (2,), "x0": (4,), "P0": (4, 4), "raw": (60, 2), "z": (60, 2), "z_hat": (60, 2),
+    shapes = {"p": (60, 2), "v": (2,), "x0": (4,), "P0": (4, 4), "noise": (60, 2), "raw": (60, 2), "z": (60, 2), "z_hat": (60, 2),
               "xm": (60, 4), "Pm": (60, 4, 4), "x": (60, 4), "P": (60, 4, 4), "y": (60, 2), "S": (60, 2, 2),
               "K": (60, 4, 2), "nis": (60,), "error": (60,), "claimed": (60,), "sigma_along": (60,), "sigma_across": (60,)}
     for key, shape in shapes.items():
         assert np.shape(f[key]) == shape, key
     d = sims2.flyby()
-    for key in ("p", "v", "x0", "P0"):
+    for key in ("p", "v", "x0", "P0", "noise"):
         close(f[key], d["scn"][key])
     for key in ("z", "z_hat", "xm", "Pm", "x", "P", "y", "S", "K", "nis"):
         close(f[key], d["run"][key])
@@ -83,7 +85,8 @@ def test_wrap_json_keys_shapes_and_the_runs_it_came_from(out):
     assert w["n"] == 30 and w["jump_scan"] == 10 and w["jump_scans"] == [10]
     assert round(w["raw"], 4) == -6.2545 and round(w["wrapped"], 4) == 0.0287
     d = sims2.wrap_demo()
-    for key in ("p", "v", "x0", "P0"):
+    assert np.shape(w["noise"]) == (30, 2)
+    for key in ("p", "v", "x0", "P0", "noise"):
         close(w[key], d["scn"][key])
     close(w["z"], d["wrapped_run"]["z"])
     for name, run, error in (("with_wrap", d["wrapped_run"], d["error_wrapped"]),
@@ -101,8 +104,8 @@ def test_wrap_json_keys_shapes_and_the_runs_it_came_from(out):
 
 def test_ekf_cases_cover_the_grids_in_order(out):
     c = load(out, "ekf-cases.json")
-    assert list(c) == ["tangent", "range", "update", "exact"]
-    assert [len(c[name]) for name in c] == [15, 16, 36, 36]
+    assert list(c) == ["tangent", "range", "update", "exact", "runs"]
+    assert [len(c[name]) for name in c] == [15, 16, 36, 36, 9]
     for name, keys in CASE_KEYS.items():
         assert all(list(case) == keys for case in c[name]), name
     assert [(t["x_hat"], t["sigma"]) for t in c["tangent"]] == [(x, s) for x in (300, 100, 30, 0, -300) for s in (10, 50, 100)]
@@ -111,6 +114,22 @@ def test_ekf_cases_cover_the_grids_in_order(out):
                 for sr, st in g["sigmas"]]
     for name in ("update", "exact"):                                   # the same inputs, case for case
         assert [tuple(case[key] for key in INPUTS) for case in c[name]] == expected, name
+    assert [(r["sigma_r"], r["sigma_theta"]) for r in c["runs"]] == [
+        (sr, st) for sr in export2.RUN_GRID["sigma_r"] for st in export2.RUN_GRID["sigma_theta"]]
+
+
+def test_the_runs_are_the_fly_by_rerun_with_other_radar_sigmas(out):
+    """The same draws (flyby.json's noise) scaled by other sigmas: what a slider in the browser does."""
+    c, f = load(out, "ekf-cases.json"), load(out, "flyby.json")
+    assert set(export2.RUN_GRID["sigma_r"]) >= {5.0} and set(export2.RUN_GRID["sigma_theta"]) >= {0.02}
+    for case in c["runs"]:
+        run = sims2.run_radar(sims2.scenarios.flyby(seed=f["seed"]), f["q"], case["sigma_r"], case["sigma_theta"])
+        assert np.shape(case["x"]) == (60, 4) and np.shape(case["nis"]) == (60,) and np.shape(case["P_end"]) == (4, 4)
+        close(case["x"], run["x"])
+        close(case["nis"], run["nis"])
+        close(case["P_end"], run["P"][-1])
+        if (case["sigma_r"], case["sigma_theta"]) == (f["sigma_r"], f["sigma_theta"]):
+            close(case["x"], f["x"])                                   # the essay's run is one of them
 
 
 def test_the_hand_case_comes_first(out):
@@ -195,6 +214,24 @@ def port_tracker(x0, P0, zs, q, sigma_r, sigma_theta, wrap=True):
     return out
 
 
+def port_reports(p, noise, sigma_r, sigma_theta):
+    """The README: z = [|p| + sigma_r noise[0], wrap(atan2(py, px) + sigma_theta noise[1])]."""
+    return [[math.hypot(*pk) + sigma_r * e[0], wrap_angle(math.atan2(pk[1], pk[0]) + sigma_theta * e[1])]
+            for pk, e in zip(p, noise)]
+
+
+def test_a_port_rebuilds_the_reports_and_every_run_from_the_noise(out):
+    f, w, c = load(out, "flyby.json"), load(out, "wrap.json"), load(out, "ekf-cases.json")
+    np.testing.assert_allclose(port_reports(f["p"], f["noise"], f["sigma_r"], f["sigma_theta"]), f["z"], rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(port_reports(w["p"], w["noise"], f["sigma_r"], f["sigma_theta"]), w["z"], rtol=1e-6, atol=1e-6)
+    for case in c["runs"]:
+        zs = port_reports(f["p"], f["noise"], case["sigma_r"], case["sigma_theta"])
+        mine = port_tracker(f["x0"], f["P0"], zs, f["q"], case["sigma_r"], case["sigma_theta"])
+        np.testing.assert_allclose(mine["x"], case["x"], rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(mine["nis"], case["nis"], rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(mine["P"][-1], case["P_end"], rtol=1e-6, atol=1e-6)
+
+
 def test_a_port_written_only_from_the_readme_reproduces_both_tracks(out):
     f, w = load(out, "flyby.json"), load(out, "wrap.json")
     mine = port_tracker(f["x0"], f["P0"], f["z"], f["q"], f["sigma_r"], f["sigma_theta"])
@@ -271,7 +308,8 @@ def test_readme_lesson_two_part_names_every_file_and_key_and_the_semantics(out):
     for phrase in ("metres", "radians", "[-pi, pi)", "atan2(py, px)", "1-based", "0-based", "scan - 1", "scan 1 included",
                    "x0", "P0", "wrapped into [-pi, pi)", "(I - K H) P", "R = diag(sigma_r², sigma_theta²)",
                    "exact[i]", "update[i]", "the same q, sigma_r and sigma_theta", "plain difference",
-                   "null", "scans 10 to 60", "4 × 2", "2 × 2", "1e-6 relative and absolute"):
+                   "null", "scans 10 to 60", "4 × 2", "2 × 2", "1e-6 relative and absolute",
+                   "unit normal", "sigma_r noise[k - 1][0]", "sigma_theta noise[k - 1][1]", "the same draws"):
         assert phrase in section, phrase
 
 
